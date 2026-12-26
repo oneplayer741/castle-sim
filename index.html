@@ -1,13 +1,14 @@
 <!doctype html>
 <html lang="ja"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>中世城塞シミュレーター(段階1)</title>
+<title>中世城塞シミュレーター(段階2)</title>
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
 <style>
 html,body{margin:0;height:100%;font-family:system-ui,sans-serif;background:#26302b;color:#f1efe6}
 body{display:flex;flex-direction:column;height:100dvh}
 #bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px 10px}
 button,select{font-size:16px;padding:8px 12px}
+input{font-size:16px;width:4.5em;padding:6px}
 #msg{font-size:13px;flex-basis:100%}
 #main{flex:1;position:relative;min-height:0}
 #map,#view{position:absolute;inset:0}
@@ -19,6 +20,9 @@ button,select{font-size:16px;padding:8px 12px}
 <div id="bar">
 <label>範囲 <select id="size"><option value="1000">1km四方</option><option value="2000" selected>2km四方</option><option value="4000">4km四方</option><option value="8000">8km四方</option></select></label>
 <button id="go">ここを3Dにする</button><button id="back" hidden>地図に戻る</button>
+<span id="edit"><button id="draw">壁を描く</button> <button id="close">閉じて完成</button> <button id="undo">1点戻す</button> <button id="del">壁を消す</button></span>
+<label>高さ <input id="wh" type="number" value="10" min="1" step="1">m</label>
+<label>厚さ <input id="wt" type="number" value="2.5" min="0.5" step="0.5">m</label>
 <div id="msg">地図を動かして、四角の中に見たい場所を入れてください。</div>
 </div>
 <div id="main"><div id="map"></div><div id="view"></div></div>
@@ -31,9 +35,47 @@ const $=id=>document.getElementById(id);
 const map=L.map('map').setView([43.2065,2.3637],14); // カルカソンヌ
 L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,referrerPolicy:'strict-origin-when-cross-origin'}).addTo(map);
 let box;
-function drawBox(){const b=map.getCenter().toBounds(+$('size').value);
-  if(box)box.setBounds(b);else box=L.rectangle(b,{color:'#b3261e',fill:false}).addTo(map);}
-map.on('move',drawBox);$('size').onchange=drawBox;drawBox();
+const walls=[];let cur=null,sel=null,dots=[];
+const say=t=>$('msg').textContent=t;
+// 3D範囲: 壁があれば壁全体が入る中心と大きさ
+function area(){
+  let size=+$('size').value;const pts=walls.flatMap(w=>w.pts);
+  if(!pts.length)return {c:map.getCenter().wrap(),size};
+  const b=L.latLngBounds(pts),c=b.getCenter();
+  const span=Math.max(map.distance([c.lat,b.getWest()],[c.lat,b.getEast()]),map.distance([b.getSouth(),c.lng],[b.getNorth(),c.lng]));
+  return {c,size:Math.max(size,Math.ceil(span*1.25)),span};
+}
+function redraw(){
+  dots.forEach(d=>d.remove());dots=[];
+  walls.forEach(w=>{
+    if(w.line)w.line.remove();
+    w.line=(w.closed?L.polygon:L.polyline)(w.pts,{color:w===sel?'#e8710a':'#4a2c17',weight:5,fill:false}).addTo(map);
+    w.line.on('click',()=>{if(!cur){select(w);say('この壁を選びました。高さ・厚さの変更と削除ができます。');}});
+  });
+  if(cur)cur.pts.forEach((p,i)=>{
+    const d=L.circleMarker(p,{radius:i?5:10,color:'#e8710a',fillOpacity:.8,bubblingMouseEvents:false}).addTo(map);
+    if(!i)d.on('click',closeWall);dots.push(d);
+  });
+  $('close').disabled=!cur||cur.pts.length<3;$('undo').disabled=!cur||!cur.pts.length;$('del').disabled=!sel;
+  drawBox();
+}
+function select(w){sel=w;if(w){$('wh').value=w.h;$('wt').value=w.t;}redraw();}
+function finish(){ // 描きかけを確定(1点だけなら捨てる)
+  if(!cur)return;
+  if(cur.pts.length<2){walls.splice(walls.indexOf(cur),1);if(sel===cur)sel=null;}
+  cur=null;map.doubleClickZoom.enable();redraw();
+}
+function closeWall(){if(!cur||cur.pts.length<3)return;cur.closed=true;finish();say('城壁を閉じました。内側の壁は「壁を描く」で追加できます。');}
+const num=(id,d)=>{const v=+$(id).value;return v>0?v:d;};
+$('draw').onclick=()=>{finish();cur={pts:[],closed:false,h:num('wh',10),t:num('wt',2.5)};walls.push(cur);map.doubleClickZoom.disable();select(cur);say('地図をタップして点を打ちます。最初の大きい丸を押すと閉じます。');};
+$('close').onclick=closeWall;
+$('undo').onclick=()=>{cur.pts.pop();redraw();};
+$('del').onclick=()=>{walls.splice(walls.indexOf(sel),1);sel.line.remove();if(cur===sel){cur=null;map.doubleClickZoom.enable();}sel=null;redraw();say('壁を消しました。');};
+$('wh').onchange=$('wt').onchange=()=>{if(sel){sel.h=num('wh',10);sel.t=num('wt',2.5);drawWalls();}};
+map.on('click',e=>{if(cur){cur.pts.push(e.latlng.wrap());redraw();}});
+function drawBox(){const a=area(),b=a.c.toBounds(a.size);
+  if(box)box.setBounds(b);else box=L.rectangle(b,{color:'#b3261e',fill:false,interactive:false}).addTo(map);}
+map.on('move',drawBox);$('size').onchange=drawBox;redraw();
 
 const loadImg=src=>new Promise((ok,ng)=>{const i=new Image();i.crossOrigin='anonymous';i.onload=()=>ok(i);i.onerror=ng;i.src=src;});
 async function heights(lat,lon,size,N){
@@ -73,6 +115,51 @@ function init(){
 }
 function resize(){const w=$('view').clientWidth,h=$('view').clientHeight;if(!w||!h)return;
   renderer.setSize(w,h);camera.aspect=w/h;camera.updateProjectionMatrix();}
+let frame,wallGroup;
+function drawWalls(){
+  if(!frame||!scene)return;
+  if(wallGroup){scene.remove(wallGroup);wallGroup.children.forEach(m=>m.geometry.dispose());}
+  wallGroup=new THREE.Group();scene.add(wallGroup);
+  const {h,size,N,min,c}=frame,cell=size/(N-1);
+  // 画面の地形(三角形)と同じ面の高さ
+  const ground=(x,z)=>{
+    const gx=Math.max(0,Math.min(N-1.001,(x+size/2)/cell)),gz=Math.max(0,Math.min(N-1.001,(z+size/2)/cell));
+    const i=Math.floor(gx),j=Math.floor(gz),u=gx-i,v=gz-j,at=(a,b)=>h[b*N+a]-min;
+    return u+v<=1?at(i,j)+(at(i+1,j)-at(i,j))*u+(at(i,j+1)-at(i,j))*v
+      :at(i+1,j+1)+(at(i,j+1)-at(i+1,j+1))*(1-u)+(at(i+1,j)-at(i+1,j+1))*(1-v);
+  };
+  const C=40075016.7*Math.cos(c.lat*Math.PI/180);
+  const merc=p=>{const s=Math.sin(p.lat*Math.PI/180);return [(p.lng+180)/360,0.5-Math.log((1+s)/(1-s))/(4*Math.PI)];};
+  const o=merc(c),mat=new THREE.MeshLambertMaterial({color:'#b8b0a0',side:THREE.DoubleSide});
+  for(const w of walls){
+    const P=w.pts.map(p=>{const m=merc(p);return new THREE.Vector2((m[0]-o[0])*C,(m[1]-o[1])*C);})
+      .filter((p,i,a)=>!i||p.distanceTo(a[i-1])>0.1);
+    const n=P.length;if(n<2)continue;
+    const normal=(a,b)=>{const d=P[(b+n)%n].clone().sub(P[(a+n)%n]).normalize();return new THREE.Vector2(-d.y,d.x);};
+    // 角は内外の辺が交わる位置にそろえる(鋭角は伸びすぎを抑える)
+    const off=P.map((p,i)=>{
+      const a=w.closed||i>0?normal(i-1,i):normal(i,i+1),b=w.closed||i<n-1?normal(i,i+1):a;
+      const m=a.clone().add(b);if(m.lengthSq()<1e-6)m.copy(a);m.normalize();
+      return m.multiplyScalar(w.t/2/Math.max(m.dot(a),0.35));
+    });
+    const rings=[],segs=w.closed?n:n-1,step=Math.min(cell/4,4);
+    for(let i=0;i<segs;i++){
+      const j=(i+1)%n,k=Math.max(1,Math.ceil(P[i].distanceTo(P[j])/step));
+      for(let s=0;s<=k;s++){
+        if(s===0&&i>0)continue;
+        const t=s/k,p=P[i].clone().lerp(P[j],t),q=off[i].clone().lerp(off[j],t);
+        const l=p.clone().add(q),r=p.clone().sub(q),gl=ground(l.x,l.y),gr=ground(r.x,r.y);
+        const top=Math.max(gl,gr,ground(p.x,p.y))+w.h;
+        rings.push([[l.x,gl-1,l.y],[l.x,top,l.y],[r.x,top,r.y],[r.x,gr-1,r.y]]);
+      }
+    }
+    const v=[],quad=(a,b,c,d)=>v.push(...a,...b,...c,...a,...c,...d);
+    for(let i=1;i<rings.length;i++){const a=rings[i-1],b=rings[i];for(let e=0;e<3;e++)quad(a[e],a[e+1],b[e+1],b[e]);}
+    if(!w.closed){quad(...rings[0]);quad(...rings[rings.length-1]);}
+    const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(v,3));g.computeVertexNormals();
+    wallGroup.add(new THREE.Mesh(g,mat));
+  }
+}
 function build(h,size,N){
   let min=Infinity,max=-Infinity;for(const v of h){min=Math.min(min,v);max=Math.max(max,v);}
   const geo=new THREE.PlaneGeometry(size,size,N-1,N-1);geo.rotateX(-Math.PI/2);
@@ -83,19 +170,22 @@ function build(h,size,N){
   if(mesh){scene.remove(mesh);mesh.geometry.dispose();mesh.material.dispose();}
   mesh=new THREE.Mesh(geo,new THREE.MeshLambertMaterial({vertexColors:true}));scene.add(mesh);
   controls.target.set(0,(max-min)/2,0);camera.position.set(0,max-min+size*0.6,size*0.9);
+  frame.min=min;drawWalls();
   return [Math.round(min),Math.round(max)];
 }
 $('go').onclick=async()=>{
-  const c=map.getCenter().wrap(),size=+$('size').value,N=257;
+  finish();const {c,size,span}=area(),N=size>4000?513:257;
   $('go').disabled=true;$('msg').textContent='地形を読み込み中…';
   try{
     const h=await heights(c.lat,c.lng,size,N);
     if(!renderer)init();
-    const [a,b]=build(h,size,N);
+    frame={h,size,N,c};const [a,b]=build(h,size,N);
+    if(span){const d=Math.max(span,200);controls.target.y=h[(N*N-1)/2]-a;camera.position.set(0,controls.target.y+d*0.8,d*1.1);}
+    $('edit').hidden=true;
     $('view').style.display='block';$('back').hidden=false;resize();
-    $('msg').textContent=`標高 ${a}〜${b}m(高低差 ${b-a}m)。上が北。ドラッグ/指1本で回転、ホイール/2本指で拡大縮小。`;
+    $('msg').textContent=`${size>8000?'範囲が広いため地形は粗く表示されます。':''}標高 ${a}〜${b}m(高低差 ${b-a}m)。上が北。ドラッグ/指1本で回転、ホイール/2本指で拡大縮小。`;
   }catch(e){console.error(e);$('msg').textContent='地形を表示できませんでした。この画面の写真を送ってください。詳細: '+(e&&e.message||e&&e.type||e);}
   $('go').disabled=false;
 };
-$('back').onclick=()=>{$('view').style.display='none';$('back').hidden=true;$('msg').textContent='地図を動かして場所を選んでください。';};
+$('back').onclick=()=>{$('view').style.display='none';$('back').hidden=true;$('edit').hidden=false;map.invalidateSize();$('msg').textContent='地図を動かして場所を選んでください。';};
 </script></body></html>
