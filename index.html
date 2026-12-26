@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>中世城塞シミュレーター(段階1)</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+html,body{margin:0;height:100%;font-family:system-ui,sans-serif;background:#26302b;color:#f1efe6}
+body{display:flex;flex-direction:column;height:100dvh}
+#bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px 10px}
+button,select{font-size:16px;padding:8px 12px}
+#msg{font-size:13px;flex-basis:100%}
+#main{flex:1;position:relative;min-height:0}
+#map,#view{position:absolute;inset:0}
+#view{display:none;touch-action:none;background:#b9cdd8}
+#credit{font-size:10px;line-height:1.4;padding:4px 10px calc(4px + env(safe-area-inset-bottom));max-height:3.5em;overflow:auto}
+#credit a{color:#cfe0ff}
+</style></head><body>
+<div id="bar">
+<label>範囲 <select id="size"><option value="1000">1km四方</option><option value="2000" selected>2km四方</option><option value="4000">4km四方</option><option value="8000">8km四方</option></select></label>
+<button id="go">ここを3Dにする</button><button id="back" hidden>地図に戻る</button>
+<div id="msg">地図を動かして、四角の中に見たい場所を入れてください。</div>
+</div>
+<div id="main"><div id="map"></div><div id="view"></div></div>
+<div id="credit">地図 © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a> / 標高 <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md">Terrain Tiles(出典一覧)</a>: Europe terrain data produced using Copernicus data and information funded by the European Union - EU-DEM layers; SRTM, GMTED2010, 3DEP courtesy of the U.S. Geological Survey; ETOPO1 U.S. NOAA; ArcticDEM created from DigitalGlobe, Inc. imagery (NSF awards 1043681, 1559691, 1542736); © offene Daten Österreichs – DGM Österreich; © Kartverket; UK Environment Agency data © Crown copyright and database right.</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const map=L.map('map').setView([43.2065,2.3637],14); // カルカソンヌ
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,referrerPolicy:'strict-origin-when-cross-origin'}).addTo(map);
+let box;
+function drawBox(){const b=map.getCenter().toBounds(+$('size').value);
+  if(box)box.setBounds(b);else box=L.rectangle(b,{color:'#b3261e',fill:false}).addTo(map);}
+map.on('move',drawBox);$('size').onchange=drawBox;drawBox();
+
+const loadImg=src=>new Promise((ok,ng)=>{const i=new Image();i.crossOrigin='anonymous';i.onload=()=>ok(i);i.onerror=ng;i.src=src;});
+async function heights(lat,lon,size,N){
+  const C=40075016.7*Math.cos(lat*Math.PI/180);
+  const z=Math.max(8,Math.min(15,Math.round(Math.log2(C/(size/3)))));
+  const W=256*2**z, s=Math.sin(lat*Math.PI/180);
+  const cx=(lon+180)/360*W, cy=(0.5-Math.log((1+s)/(1-s))/(4*Math.PI))*W;
+  const px=size/(C/W), x0=cx-px/2, y0=cy-px/2;
+  const tx=Math.floor(x0/256), ty=Math.floor(y0/256);
+  const nx=Math.floor((x0+px+1)/256)-tx+1, ny=Math.floor((y0+px+1)/256)-ty+1;
+  const cv=document.createElement('canvas');cv.width=nx*256;cv.height=ny*256;
+  const g=cv.getContext('2d',{willReadFrequently:true}), jobs=[];
+  for(let i=0;i<nx;i++)for(let j=0;j<ny;j++)
+    jobs.push(loadImg(`https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${z}/${tx+i}/${ty+j}.png`).then(im=>g.drawImage(im,i*256,j*256)));
+  await Promise.all(jobs);
+  const d=g.getImageData(0,0,cv.width,cv.height).data;
+  const at=(x,y)=>{const k=(y*cv.width+x)*4;return d[k]*256+d[k+1]+d[k+2]/256-32768;};
+  const h=new Float32Array(N*N);
+  for(let r=0;r<N;r++)for(let c=0;c<N;c++){
+    const x=x0-tx*256+px*c/(N-1), y=y0-ty*256+px*r/(N-1), a=Math.floor(x), b=Math.floor(y), u=x-a, v=y-b;
+    h[r*N+c]=(at(a,b)*(1-u)+at(a+1,b)*u)*(1-v)+(at(a,b+1)*(1-u)+at(a+1,b+1)*u)*v;
+  }
+  return h;
+}
+
+let renderer,scene,camera,controls,mesh;
+function init(){
+  renderer=new THREE.WebGLRenderer({antialias:true,logarithmicDepthBuffer:true});
+  renderer.setPixelRatio(Math.min(devicePixelRatio,2));$('view').appendChild(renderer.domElement);
+  scene=new THREE.Scene();scene.background=new THREE.Color('#b9cdd8');
+  camera=new THREE.PerspectiveCamera(50,1,1,100000);
+  controls=new THREE.OrbitControls(camera,renderer.domElement);controls.maxPolarAngle=1.5;
+  scene.add(new THREE.HemisphereLight(0xffffff,0x665544,0.6));
+  const sun=new THREE.DirectionalLight(0xffffff,0.7);sun.position.set(-1,1,0.5);scene.add(sun);
+  renderer.setAnimationLoop(()=>{controls.update();renderer.render(scene,camera);});
+  addEventListener('resize',resize);
+}
+function resize(){const w=$('view').clientWidth,h=$('view').clientHeight;if(!w||!h)return;
+  renderer.setSize(w,h);camera.aspect=w/h;camera.updateProjectionMatrix();}
+function build(h,size,N){
+  let min=Infinity,max=-Infinity;for(const v of h){min=Math.min(min,v);max=Math.max(max,v);}
+  const geo=new THREE.PlaneGeometry(size,size,N-1,N-1);geo.rotateX(-Math.PI/2);
+  const p=geo.attributes.position,col=[],low=new THREE.Color('#6f8f4e'),high=new THREE.Color('#b59f72'),sea=new THREE.Color('#4a7894');
+  for(let i=0;i<p.count;i++){p.setY(i,h[i]-min);
+    const c=h[i]<=0?sea:low.clone().lerp(high,(h[i]-min)/Math.max(max-min,50));col.push(c.r,c.g,c.b);}
+  geo.setAttribute('color',new THREE.Float32BufferAttribute(col,3));geo.computeVertexNormals();
+  if(mesh){scene.remove(mesh);mesh.geometry.dispose();mesh.material.dispose();}
+  mesh=new THREE.Mesh(geo,new THREE.MeshLambertMaterial({vertexColors:true}));scene.add(mesh);
+  controls.target.set(0,(max-min)/2,0);camera.position.set(0,max-min+size*0.6,size*0.9);
+  return [Math.round(min),Math.round(max)];
+}
+$('go').onclick=async()=>{
+  const c=map.getCenter().wrap(),size=+$('size').value,N=257;
+  $('go').disabled=true;$('msg').textContent='地形を読み込み中…';
+  try{
+    const h=await heights(c.lat,c.lng,size,N);
+    if(!renderer)init();
+    const [a,b]=build(h,size,N);
+    $('view').style.display='block';$('back').hidden=false;resize();
+    $('msg').textContent=`標高 ${a}〜${b}m(高低差 ${b-a}m)。上が北。ドラッグ/指1本で回転、ホイール/2本指で拡大縮小。`;
+  }catch(e){console.error(e);$('msg').textContent='地形を表示できませんでした。この画面の写真を送ってください。詳細: '+(e&&e.message||e&&e.type||e);}
+  $('go').disabled=false;
+};
+$('back').onclick=()=>{$('view').style.display='none';$('back').hidden=true;$('msg').textContent='地図を動かして場所を選んでください。';};
+</script></body></html>
