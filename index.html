@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="ja"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>中世城塞シミュレーター(段階3)</title>
+<title>中世城塞シミュレーター(段階4)</title>
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
 <style>
 html,body{margin:0;height:100%;font-family:system-ui,sans-serif;background:#26302b;color:#f1efe6}
@@ -29,7 +29,7 @@ input{font-size:16px;width:4.5em;padding:6px}
 <div id="msg">地図を動かして、四角の中に見たい場所を入れてください。</div>
 </div>
 <div id="main"><div id="map"></div><div id="view"></div></div>
-<div id="credit">地図 © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a> / 標高 <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md">Terrain Tiles(出典一覧)</a>: Europe terrain data produced using Copernicus data and information funded by the European Union - EU-DEM layers; SRTM, GMTED2010, 3DEP courtesy of the U.S. Geological Survey; ETOPO1 U.S. NOAA; ArcticDEM created from DigitalGlobe, Inc. imagery (NSF awards 1043681, 1559691, 1542736); © offene Daten Österreichs – DGM Österreich; © Kartverket; UK Environment Agency data © Crown copyright and database right.</div>
+<div id="credit">地図 © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a> / 水面 <a href="https://openfreemap.org">OpenFreeMap</a> <a href="https://www.openmaptiles.org/">© OpenMapTiles</a> Data from OpenStreetMap / 標高 <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md">Terrain Tiles(出典一覧)</a>: Europe terrain data produced using Copernicus data and information funded by the European Union - EU-DEM layers; SRTM, GMTED2010, 3DEP courtesy of the U.S. Geological Survey; ETOPO1 U.S. NOAA; ArcticDEM created from DigitalGlobe, Inc. imagery (NSF awards 1043681, 1559691, 1542736); © offene Daten Österreichs – DGM Österreich; © Kartverket; UK Environment Agency data © Crown copyright and database right.</div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
@@ -130,7 +130,76 @@ async function heights(lat,lon,size,N){
   return h;
 }
 
-let renderer,scene,camera,controls,mesh;
+// ---- 水面(OpenFreeMap / OpenStreetMapのベクトルタイル) ----
+function mvt(buf){ // 必要な2レイヤーだけ読む最小の読み取り
+  const d=new Uint8Array(buf),td=new TextDecoder();
+  const read=(a,end,f)=>{let i=a;const num=()=>{let v=0,m=1,b;do{b=d[i++];v+=(b&127)*m;m*=128;}while(b&128);return v;};
+    while(i<end){const t=num(),k=t>>>3,w=t&7;
+      if(w===2){const n=num();f(k,i,i+n);i+=n;}else if(w===0)f(k,num());else{const n=w===5?4:8;f(k,i,i+n);i+=n;}}};
+  const str=(a,b)=>td.decode(d.subarray(a,b));
+  const packed=(a,b)=>{const out=[];let v=0,m=1;for(let i=a;i<b;i++){v+=(d[i]&127)*m;m*=128;if(d[i]<128){out.push(v);v=0;m=1;}}return out;};
+  const out=[];
+  read(0,d.length,(k,a,b)=>{
+    if(k!==3)return;
+    const L={name:'',extent:4096},keys=[],vals=[],feats=[];
+    read(a,b,(k,a,b)=>{
+      if(k===1)L.name=str(a,b);else if(k===2)feats.push([a,b]);else if(k===3)keys.push(str(a,b));else if(k===5)L.extent=a;
+      else if(k===4){let val;read(a,b,(k,a,b)=>{val=k===1?str(a,b):k===2||k===3?0:k===6?(a%2?-(a+1)/2:a/2):a;});vals.push(val);}
+    });
+    if(L.name!=='water'&&L.name!=='waterway')return;
+    for(const [a,b] of feats){
+      let tags=[],geo=[],type=0;
+      read(a,b,(k,a,b)=>{if(k===2)tags=packed(a,b);else if(k===3)type=a;else if(k===4)geo=packed(a,b);});
+      const props={};for(let i=0;i<tags.length;i+=2)props[keys[tags[i]]]=vals[tags[i+1]];
+      const paths=[];let x=0,y=0,path;
+      for(let i=0;i<geo.length;){const cmd=geo[i]&7,n=geo[i++]>>>3;
+        if(cmd===7)continue;
+        for(let j=0;j<n;j++){const u=geo[i++],v=geo[i++];x+=u%2?-(u+1)/2:u/2;y+=v%2?-(v+1)/2:v/2;
+          if(cmd===1){path=[];paths.push(path);}path.push([x,y]);}}
+      out.push({layer:L.name,extent:L.extent,type,props,paths});
+    }
+  });
+  return out;
+}
+const mercator=(lat,lon)=>{const s=Math.sin(lat*Math.PI/180);return [(lon+180)/360,0.5-Math.log((1+s)/(1-s))/(4*Math.PI)];};
+async function fetchOk(url){
+  const ac=new AbortController(),t=setTimeout(()=>ac.abort(),20000);
+  try{const r=await fetch(url,{signal:ac.signal});if(!r.ok)throw new Error('HTTP '+r.status);return r.status===204?new ArrayBuffer(0):await r.arrayBuffer();}
+  finally{clearTimeout(t);}
+}
+async function waterMask(lat,lon,size){
+  const info=JSON.parse(new TextDecoder().decode(await fetchOk('https://tiles.openfreemap.org/planet')));
+  const C=40075016.7*Math.cos(lat*Math.PI/180),o=mercator(lat,lon);
+  const z=Math.max(8,Math.min(14,Math.floor(Math.log2(C/(size/6))))),n=2**z,half=size/2/C;
+  const jobs=[];
+  for(let tx=Math.floor((o[0]-half)*n);tx<=Math.floor((o[0]+half)*n);tx++)
+    for(let ty=Math.floor((o[1]-half)*n);ty<=Math.floor((o[1]+half)*n);ty++){
+      const url=info.tiles[0].replace('{z}',z).replace('{x}',((tx%n)+n)%n).replace('{y}',ty);
+      jobs.push(fetchOk(url).then(b=>({tx,ty,f:mvt(b)})));
+    }
+  const tiles=await Promise.all(jobs);
+  const W=2048,cv=document.createElement('canvas');cv.width=cv.height=W;
+  const g=cv.getContext('2d'),px=W/size;
+  g.fillStyle=g.strokeStyle='#3f7596';g.lineCap=g.lineJoin='round';
+  let count=0;
+  for(const {tx,ty,f} of tiles)for(const q of f){
+    const P=q.props,area=q.layer==='water'&&q.type===3,line=q.layer==='waterway'&&q.type===2;
+    if(!(area||line)||P.brunnel==='tunnel'||P.intermittent===1||P.class==='swimming_pool')continue;
+    const width={river:8,canal:8,stream:2.5}[P.class];
+    if(line&&!width)continue; // 排水溝などは描かない
+    g.save();
+    // タイルの外側の重なり部分は切り落とす
+    const cx=t=>((t/n-o[0])*C+size/2)*px,cy=t=>((t/n-o[1])*C+size/2)*px;
+    g.beginPath();g.rect(cx(tx),cy(ty),cx(tx+1)-cx(tx)+0.5,cy(ty+1)-cy(ty)+0.5);g.clip();
+    g.beginPath();
+    for(const path of q.paths){path.forEach(([x,y],i)=>g[i?'lineTo':'moveTo'](cx(tx+x/q.extent),cy(ty+y/q.extent)));if(area)g.closePath();}
+    if(area)g.fill();else{g.lineWidth=Math.max(1.5,width*px);g.stroke();}
+    g.restore();count++;
+  }
+  return {cv,count};
+}
+
+let renderer,scene,camera,controls,mesh,waterMesh;
 function init(){
   renderer=new THREE.WebGLRenderer({antialias:true,logarithmicDepthBuffer:true});
   renderer.setPixelRatio(Math.min(devicePixelRatio,2));$('view').appendChild(renderer.domElement);
@@ -275,7 +344,7 @@ function drawWalls(){
     }
   }
 }
-function build(h,size,N){
+function build(h,size,N,wm){
   let min=Infinity,max=-Infinity;for(const v of h){min=Math.min(min,v);max=Math.max(max,v);}
   const geo=new THREE.PlaneGeometry(size,size,N-1,N-1);geo.rotateX(-Math.PI/2);
   const p=geo.attributes.position,col=[],low=new THREE.Color('#6f8f4e'),high=new THREE.Color('#b59f72'),sea=new THREE.Color('#4a7894');
@@ -284,21 +353,27 @@ function build(h,size,N){
   geo.setAttribute('color',new THREE.Float32BufferAttribute(col,3));geo.computeVertexNormals();
   if(mesh){scene.remove(mesh);mesh.geometry.dispose();mesh.material.dispose();}
   mesh=new THREE.Mesh(geo,new THREE.MeshLambertMaterial({vertexColors:true}));scene.add(mesh);
+  // 水面: 地形と同じ形を少し上に重ね、水の部分だけ色を付ける
+  if(waterMesh){scene.remove(waterMesh);waterMesh.material.map.dispose();waterMesh.material.dispose();waterMesh=null;}
+  if(wm&&wm.count){const tex=new THREE.CanvasTexture(wm.cv);tex.anisotropy=renderer.capabilities.getMaxAnisotropy();
+    waterMesh=new THREE.Mesh(geo,new THREE.MeshLambertMaterial({map:tex,transparent:true,alphaTest:0.05}));waterMesh.position.y=0.5;scene.add(waterMesh);}
   controls.target.set(0,(max-min)/2,0);camera.position.set(0,max-min+size*0.6,size*0.9);
   frame.min=min;drawWalls();
   return [Math.round(min),Math.round(max)];
 }
 $('go').onclick=async()=>{
   finish();const {c,size,span}=area(),N=size>4000?513:257;
-  $('go').disabled=true;$('msg').textContent='地形を読み込み中…';
+  $('go').disabled=true;$('msg').textContent='地形と水面を読み込み中…';
   try{
-    const h=await heights(c.lat,c.lng,size,N);
+    let werr='';
+    const [h,wm]=await Promise.all([heights(c.lat,c.lng,size,N),
+      waterMask(c.lat,c.lng,size).catch(e=>{console.error(e);werr=e.message||String(e);return null;})]);
     if(!renderer)init();
-    frame={h,size,N,c};const [a,b]=build(h,size,N);
+    frame={h,size,N,c};const [a,b]=build(h,size,N,wm);
     if(span){const d=Math.max(span,200);controls.target.y=h[(N*N-1)/2]-a;camera.position.set(0,controls.target.y+d*0.8,d*1.1);}
     mode=null;$('edit').hidden=$('parts').hidden=true;
     $('view').style.display='block';$('back').hidden=false;resize();
-    $('msg').textContent=`${size>8000?'範囲が広いため地形は粗く表示されます。':''}標高 ${a}〜${b}m(高低差 ${b-a}m)。上が北。ドラッグ/指1本で回転、ホイール/2本指で拡大縮小。`;
+    $('msg').textContent=`${size>8000?'範囲が広いため地形は粗く表示されます。':''}${wm?(wm.count?'水面あり。':'この範囲に水面のデータはありません。'):'水面を読み込めませんでした('+werr+')。'}標高 ${a}〜${b}m(高低差 ${b-a}m)。上が北。ドラッグ/指1本で回転、ホイール/2本指で拡大縮小。`;
   }catch(e){console.error(e);$('msg').textContent='地形を表示できませんでした。この画面の写真を送ってください。詳細: '+(e&&e.message||e&&e.type||e);}
   $('go').disabled=false;
 };
