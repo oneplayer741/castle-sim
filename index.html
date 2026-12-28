@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="ja"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>中世城塞シミュレーター(段階2)</title>
+<title>中世城塞シミュレーター(段階3)</title>
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
 <style>
 html,body{margin:0;height:100%;font-family:system-ui,sans-serif;background:#26302b;color:#f1efe6}
@@ -23,6 +23,9 @@ input{font-size:16px;width:4.5em;padding:6px}
 <span id="edit"><button id="draw">壁を描く</button> <button id="close">閉じて完成</button> <button id="undo">1点戻す</button> <button id="del">壁を消す</button></span>
 <label>高さ <input id="wh" type="number" value="10" min="1" step="1">m</label>
 <label>厚さ <input id="wt" type="number" value="2.5" min="0.5" step="0.5">m</label>
+<span id="parts"><button id="gate">門を置く</button> <button id="keep">主塔を置く</button> <button id="hall">居館を置く</button></span>
+<label>櫓の間隔 <input id="ti" type="number" value="50" min="15" step="5">m</label>
+<label><input id="moat" type="checkbox" style="width:auto">堀</label>
 <div id="msg">地図を動かして、四角の中に見たい場所を入れてください。</div>
 </div>
 <div id="main"><div id="map"></div><div id="view"></div></div>
@@ -34,12 +37,14 @@ input{font-size:16px;width:4.5em;padding:6px}
 const $=id=>document.getElementById(id);
 const map=L.map('map').setView([43.2065,2.3637],14); // カルカソンヌ
 L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,referrerPolicy:'strict-origin-when-cross-origin'}).addTo(map);
-let box;
+let box,mode=null,marks=[];
+const builds=[];
+const NAMES={gate:'門',keep:'主塔',hall:'居館'};
 const walls=[];let cur=null,sel=null,dots=[];
 const say=t=>$('msg').textContent=t;
 // 3D範囲: 壁があれば壁全体が入る中心と大きさ
 function area(){
-  let size=+$('size').value;const pts=walls.flatMap(w=>w.pts);
+  let size=+$('size').value;const pts=walls.flatMap(w=>w.pts).concat(builds.map(b=>b.p));
   if(!pts.length)return {c:map.getCenter().wrap(),size};
   const b=L.latLngBounds(pts),c=b.getCenter();
   const span=Math.max(map.distance([c.lat,b.getWest()],[c.lat,b.getEast()]),map.distance([b.getSouth(),c.lng],[b.getNorth(),c.lng]));
@@ -50,16 +55,24 @@ function redraw(){
   walls.forEach(w=>{
     if(w.line)w.line.remove();
     w.line=(w.closed?L.polygon:L.polyline)(w.pts,{color:w===sel?'#e8710a':'#4a2c17',weight:5,fill:false}).addTo(map);
-    w.line.on('click',()=>{if(!cur){select(w);say('この壁を選びました。高さ・厚さの変更と削除ができます。');}});
+    w.line.on('click',()=>{if(!cur&&!mode){select(w);say('この壁を選びました。高さ・厚さの変更と削除ができます。');}});
   });
   if(cur)cur.pts.forEach((p,i)=>{
     const d=L.circleMarker(p,{radius:i?5:10,color:'#e8710a',fillOpacity:.8,bubblingMouseEvents:false}).addTo(map);
     if(!i)d.on('click',closeWall);dots.push(d);
   });
   $('close').disabled=!cur||cur.pts.length<3;$('undo').disabled=!cur||!cur.pts.length;$('del').disabled=!sel;
+  marks.forEach(d=>d.remove());marks=[];
+  const mark=(p,type,list,item)=>{
+    const d=L.circleMarker(p,{radius:9,color:'#fff',weight:2,fillColor:{gate:'#1f5fbf',keep:'#b3261e',hall:'#6a2c91'}[type],fillOpacity:1,bubblingMouseEvents:false}).addTo(map);
+    d.bindTooltip(NAMES[type],{permanent:true,direction:'top'});
+    d.on('click',()=>{list.splice(list.indexOf(item),1);redraw();say(NAMES[type]+'を消しました。');});marks.push(d);
+  };
+  walls.forEach(w=>w.gates.forEach(g=>mark(g,'gate',w.gates,g)));
+  builds.forEach(b=>mark(b.p,b.type,builds,b));
   drawBox();
 }
-function select(w){sel=w;if(w){$('wh').value=w.h;$('wt').value=w.t;}redraw();}
+function select(w){sel=w;if(w){$('moat').checked=w.moat;$('wh').value=w.h;$('wt').value=w.t;}redraw();}
 function finish(){ // 描きかけを確定(1点だけなら捨てる)
   if(!cur)return;
   if(cur.pts.length<2){walls.splice(walls.indexOf(cur),1);if(sel===cur)sel=null;}
@@ -67,12 +80,24 @@ function finish(){ // 描きかけを確定(1点だけなら捨てる)
 }
 function closeWall(){if(!cur||cur.pts.length<3)return;cur.closed=true;finish();say('城壁を閉じました。内側の壁は「壁を描く」で追加できます。');}
 const num=(id,d)=>{const v=+$(id).value;return v>0?v:d;};
-$('draw').onclick=()=>{finish();cur={pts:[],closed:false,h:num('wh',10),t:num('wt',2.5)};walls.push(cur);map.doubleClickZoom.disable();select(cur);say('地図をタップして点を打ちます。最初の大きい丸を押すと閉じます。');};
+$('draw').onclick=()=>{finish();mode=null;cur={gates:[],moat:$('moat').checked,pts:[],closed:false,h:num('wh',10),t:num('wt',2.5)};walls.push(cur);map.doubleClickZoom.disable();select(cur);say('地図をタップして点を打ちます。最初の大きい丸を押すと閉じます。');};
 $('close').onclick=closeWall;
 $('undo').onclick=()=>{cur.pts.pop();redraw();};
 $('del').onclick=()=>{walls.splice(walls.indexOf(sel),1);sel.line.remove();if(cur===sel){cur=null;map.doubleClickZoom.enable();}sel=null;redraw();say('壁を消しました。');};
+$('moat').onchange=()=>{if(sel){sel.moat=$('moat').checked;say(sel.closed?'堀の設定を変えました。':'堀は閉じた壁にだけ表示します。');}};
 $('wh').onchange=$('wt').onchange=()=>{if(sel){sel.h=num('wh',10);sel.t=num('wt',2.5);drawWalls();}};
-map.on('click',e=>{if(cur){cur.pts.push(e.latlng.wrap());redraw();}});
+for(const k in NAMES)$(k).onclick=()=>{finish();mode=k;redraw();say(k==='gate'?'城壁の線をタップすると門を置きます。印をタップすると消えます。':'置きたい場所をタップします。印をタップすると消えます。');};
+function placeGate(e){
+  let best=null,bd=25;
+  for(const w of walls)for(let i=0;i<(w.closed?w.pts.length:w.pts.length-1);i++){
+    const a=map.latLngToLayerPoint(w.pts[i]),b=map.latLngToLayerPoint(w.pts[(i+1)%w.pts.length]);
+    const q=L.LineUtil.closestPointOnSegment(e.layerPoint,a,b),d=q.distanceTo(e.layerPoint);
+    if(d<bd){bd=d;best={w,q};}
+  }
+  if(!best)return say('城壁の線の上をタップしてください。');
+  best.w.gates.push(map.layerPointToLatLng(best.q).wrap());mode=null;redraw();say('門を置きました。');
+}
+map.on('click',e=>{if(mode==='gate')placeGate(e);else if(mode){builds.push({type:mode,p:e.latlng.wrap()});say(NAMES[mode]+'を置きました。');mode=null;redraw();}else if(cur){cur.pts.push(e.latlng.wrap());redraw();}});
 function drawBox(){const a=area(),b=a.c.toBounds(a.size);
   if(box)box.setBounds(b);else box=L.rectangle(b,{color:'#b3261e',fill:false,interactive:false}).addTo(map);}
 map.on('move',drawBox);$('size').onchange=drawBox;redraw();
@@ -118,7 +143,7 @@ function resize(){const w=$('view').clientWidth,h=$('view').clientHeight;if(!w||
 let frame,wallGroup;
 function drawWalls(){
   if(!frame||!scene)return;
-  if(wallGroup){scene.remove(wallGroup);wallGroup.children.forEach(m=>m.geometry.dispose());}
+  if(wallGroup){scene.remove(wallGroup);wallGroup.traverse(m=>m.geometry&&m.geometry.dispose());}
   wallGroup=new THREE.Group();scene.add(wallGroup);
   const {h,size,N,min,c}=frame,cell=size/(N-1);
   // 画面の地形(三角形)と同じ面の高さ
@@ -130,9 +155,15 @@ function drawWalls(){
   };
   const C=40075016.7*Math.cos(c.lat*Math.PI/180);
   const merc=p=>{const s=Math.sin(p.lat*Math.PI/180);return [(p.lng+180)/360,0.5-Math.log((1+s)/(1-s))/(4*Math.PI)];};
-  const o=merc(c),mat=new THREE.MeshLambertMaterial({color:'#b8b0a0',side:THREE.DoubleSide});
+  const o=merc(c),lam=(color,o2)=>new THREE.MeshLambertMaterial({color,side:THREE.DoubleSide,...o2});
+  const lift={polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2};
+  const mat=lam('#b8b0a0'),stone=lam('#a89f8e'),roof=lam('#8a3b2b'),dark=lam('#3a2a1c'),wood=lam('#8b6a43',lift),bank=lam('#6b5a3c',lift),water=lam('#3f6f8f',lift);
+  const local=p=>{const m=merc(p);return new THREE.Vector2((m[0]-o[0])*C,(m[1]-o[1])*C);};
+  const add=(geo,m,x,y,z,ry)=>{const k=new THREE.Mesh(geo,m);k.position.set(x,y,z);k.rotation.y=ry||0;wallGroup.add(k);return k;};
+  const mesh3=(v,m)=>{const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(v,3));g.computeVertexNormals();wallGroup.add(new THREE.Mesh(g,m));};
+  const interval=Math.max(15,num('ti',50));
   for(const w of walls){
-    const P=w.pts.map(p=>{const m=merc(p);return new THREE.Vector2((m[0]-o[0])*C,(m[1]-o[1])*C);})
+    const P=w.pts.map(local)
       .filter((p,i,a)=>!i||p.distanceTo(a[i-1])>0.1);
     const n=P.length;if(n<2)continue;
     const normal=(a,b)=>{const d=P[(b+n)%n].clone().sub(P[(a+n)%n]).normalize();return new THREE.Vector2(-d.y,d.x);};
@@ -140,24 +171,95 @@ function drawWalls(){
     const off=P.map((p,i)=>{
       const a=w.closed||i>0?normal(i-1,i):normal(i,i+1),b=w.closed||i<n-1?normal(i,i+1):a;
       const m=a.clone().add(b);if(m.lengthSq()<1e-6)m.copy(a);m.normalize();
-      return m.multiplyScalar(w.t/2/Math.max(m.dot(a),0.35));
+      return m.multiplyScalar(1/Math.max(m.dot(a),0.35));
     });
-    const rings=[],segs=w.closed?n:n-1,step=Math.min(cell/4,4);
-    for(let i=0;i<segs;i++){
-      const j=(i+1)%n,k=Math.max(1,Math.ceil(P[i].distanceTo(P[j])/step));
-      for(let s=0;s<=k;s++){
-        if(s===0&&i>0)continue;
-        const t=s/k,p=P[i].clone().lerp(P[j],t),q=off[i].clone().lerp(off[j],t);
-        const l=p.clone().add(q),r=p.clone().sub(q),gl=ground(l.x,l.y),gr=ground(r.x,r.y);
-        const top=Math.max(gl,gr,ground(p.x,p.y))+w.h;
-        rings.push([[l.x,gl-1,l.y],[l.x,top,l.y],[r.x,top,r.y],[r.x,gr-1,r.y]]);
-      }
-    }
+    const segs=w.closed?n:n-1,step=Math.min(cell/4,4);
+    let area2=0;P.forEach((p,i)=>{const q=P[(i+1)%n];area2+=p.x*q.y-q.x*p.y;});
+    const out=area2>0?-1:1; // 外側の向き
+    // 門を一番近い辺に合わせる
+    const gates=w.gates.map(g=>{const p=local(g);let r=null;
+      for(let i=0;i<segs;i++){const d=P[(i+1)%n].clone().sub(P[i]),len=d.length(),t=Math.max(0,Math.min(1,p.clone().sub(P[i]).dot(d)/len/len)),q=P[i].clone().addScaledVector(d,t),dist=q.distanceTo(p);
+        if(!r||dist<r.dist)r={i,t,p:q,len,dist,dir:d.normalize()};}
+      return r;});
+    const nearGate=(p,d)=>gates.some(g=>g.p.distanceTo(p)<d);
+    const tr=Math.max(3,w.t*1.2),spots=[],merlons=[];
     const v=[],quad=(a,b,c,d)=>v.push(...a,...b,...c,...a,...c,...d);
-    for(let i=1;i<rings.length;i++){const a=rings[i-1],b=rings[i];for(let e=0;e<3;e++)quad(a[e],a[e+1],b[e+1],b[e]);}
-    if(!w.closed){quad(...rings[0]);quad(...rings[rings.length-1]);}
-    const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(v,3));g.computeVertexNormals();
-    wallGroup.add(new THREE.Mesh(g,mat));
+    for(let i=0;i<segs;i++){
+      const j=(i+1)%n,len=P[i].distanceTo(P[j]),k=Math.max(1,Math.ceil(len/step));
+      const ts=[];for(let s=0;s<=k;s++)ts.push(s/k);
+      gates.forEach(g=>{if(g.i===i)for(const e of[-3,3]){const t=g.t+e/len;if(t>0&&t<1)ts.push(t);}});
+      ts.sort((a,b)=>a-b);
+      const ring=t=>{const p=P[i].clone().lerp(P[j],t),q=off[i].clone().lerp(off[j],t).multiplyScalar(w.t/2);
+        const l=p.clone().add(q),r=p.clone().sub(q),gl=ground(l.x,l.y),gr=ground(r.x,r.y),top=Math.max(gl,gr,ground(p.x,p.y))+w.h;
+        return [[l.x,gl-1,l.y],[l.x,top,l.y],[r.x,top,r.y],[r.x,gr-1,r.y]];};
+      let prev=ring(0),walked=0;
+      for(let s=1;s<ts.length;s++){
+        const next=ring(ts[s]),mid=P[i].clone().lerp(P[j],(ts[s]+ts[s-1])/2);
+        if(!nearGate(mid,3)){
+          for(let e=0;e<3;e++)quad(prev[e],prev[e+1],next[e+1],next[e]);
+          walked+=(ts[s]-ts[s-1])*len;
+          if(walked>=2.4){walked=0;const e=out>0?1:2,x=(prev[e][0]+next[e][0])/2,z=(prev[e][2]+next[e][2])/2;
+            merlons.push([x,(prev[e][1]+next[e][1])/2+0.6,z,-Math.atan2(P[j].y-P[i].y,P[j].x-P[i].x)]);}
+        }
+        prev=next;
+      }
+      if(!w.closed){if(i===0)quad(...ring(0));if(i===segs-1)quad(...ring(1));}
+      const m=Math.max(1,Math.ceil(len/interval));
+      for(let s=0;s<m;s++)spots.push(P[i].clone().lerp(P[j],s/m));
+    }
+    if(!w.closed)spots.push(P[n-1]);
+    mesh3(v,mat);
+    const box1=new THREE.BoxGeometry(1.2,1.2,Math.min(0.6,w.t/2)),ins=new THREE.InstancedMesh(box1,mat,merlons.length),d=new THREE.Object3D();
+    merlons.forEach((m,i)=>{d.position.set(m[0],m[1],m[2]);d.rotation.y=m[3];d.updateMatrix();ins.setMatrixAt(i,d.matrix);});
+    ins.frustumCulled=false;wallGroup.add(ins);
+    // 櫓(門のそばは省く)
+    for(const p of spots){
+      if(nearGate(p,tr+6))continue;
+      const g=ground(p.x,p.y),H=w.h+5;
+      add(new THREE.CylinderGeometry(tr,tr*1.1,H,10),stone,p.x,g+H/2-1.5,p.y);
+      add(new THREE.ConeGeometry(tr*1.25,tr*1.3,10),roof,p.x,g+H-1.5+tr*0.65,p.y);
+    }
+    // 門: 左右の塔と通路の上の建物
+    for(const g of gates){
+      const ry=-Math.atan2(g.dir.y,g.dir.x),base=ground(g.p.x,g.p.y),H=w.h+6,D=Math.max(7,w.t+4);
+      for(const e of[-5,5]){const p=g.p.clone().addScaledVector(g.dir,e),y=ground(p.x,p.y);
+        add(new THREE.BoxGeometry(5,H+2,D),stone,p.x,y+H/2-1,p.y,ry);
+        add(new THREE.ConeGeometry(4,4,4),roof,p.x,y+H+2,p.y,ry+Math.PI/4);}
+      const top=Math.max(3,H-1-4.5);
+      add(new THREE.BoxGeometry(5.2,top,D-1),stone,g.p.x,base+4.5+top/2,g.p.y,ry);
+      add(new THREE.BoxGeometry(5.2,0.6,D-0.6),dark,g.p.x,base+4.5,g.p.y,ry);
+    }
+    if(w.closed&&w.moat){
+      const strip=(pa,pb,d0,d1,up,m)=>{ // pa→pbに沿い、幅方向d0〜d1を地面に貼る
+        const len=pa.p.distanceTo(pb.p),k=Math.max(1,Math.ceil(len/3)),c=Math.max(1,Math.ceil((d1-d0)/3)),q=[];
+        const pt=(t,f)=>{const p=pa.p.clone().lerp(pb.p,t).addScaledVector(pa.u.clone().lerp(pb.u,t),d0+(d1-d0)*f);return [p.x,ground(p.x,p.y)+up,p.y];};
+        for(let s=0;s<k;s++)for(let e=0;e<c;e++){const A=pt(s/k,e/c),B=pt(s/k,(e+1)/c),E=pt((s+1)/k,(e+1)/c),F=pt((s+1)/k,e/c);q.push(...A,...B,...E,...A,...E,...F);}
+        mesh3(q,m);
+      };
+      const start=w.t/2+tr+1,wide=12;
+      for(let i=0;i<n;i++){const j=(i+1)%n,A={p:P[i],u:off[i].clone().multiplyScalar(out)},B={p:P[j],u:off[j].clone().multiplyScalar(out)};
+        strip(A,B,start,start+wide+4,0.3,bank);strip(A,B,start+2,start+2+wide,0.6,water);}
+      for(const g of gates){const u=new THREE.Vector2(-g.dir.y,g.dir.x).multiplyScalar(out);
+        strip({p:g.p.clone().addScaledVector(g.dir,-2.5),u},{p:g.p.clone().addScaledVector(g.dir,2.5),u},w.t/2,start+wide+5,1,wood);}
+    }
+  }
+  // 主塔と居館(北向き固定)
+  for(const b of builds){
+    const p=local(b.p),x=p.x,z=p.y,keep=b.type==='keep',W=keep?16:26,D=keep?16:12,H=keep?28:9;
+    const gs=[];for(const i of[-0.5,0,0.5])for(const j of[-0.5,0,0.5])gs.push(ground(x+i*W,z+j*D));
+    const lo=Math.min(...gs)-1,hi=Math.max(...gs),T=hi+H;
+    add(new THREE.BoxGeometry(W,T-lo,D),stone,x,(T+lo)/2,z);
+    add(new THREE.BoxGeometry(2.5,3.5,0.4),dark,x,hi+1.75,z+D/2);
+    for(let y=hi+6;y<T-2;y+=6)for(const i of[-0.25,0.25])add(new THREE.BoxGeometry(1,1.8,D+0.3),dark,x+i*W,y,z);
+    if(keep){
+      add(new THREE.ConeGeometry(9,7,4),roof,x,T+3.5,z,Math.PI/4);
+      for(const i of[-1,1])for(const j of[-1,1]){
+        add(new THREE.CylinderGeometry(2.6,2.6,T-lo+5,10),stone,x+i*W/2,(T+5+lo)/2,z+j*D/2);
+        add(new THREE.ConeGeometry(3.3,5,10),roof,x+i*W/2,T+7.5,z+j*D/2);}
+    }else{
+      const r=new THREE.CylinderGeometry(1,1,W+1,3);r.rotateZ(Math.PI/2);r.rotateX(-Math.PI/2);r.translate(0,0.5,0);r.scale(1,4,(D+1)/1.732);
+      add(r,roof,x,T,z);
+    }
   }
 }
 function build(h,size,N){
@@ -181,11 +283,11 @@ $('go').onclick=async()=>{
     if(!renderer)init();
     frame={h,size,N,c};const [a,b]=build(h,size,N);
     if(span){const d=Math.max(span,200);controls.target.y=h[(N*N-1)/2]-a;camera.position.set(0,controls.target.y+d*0.8,d*1.1);}
-    $('edit').hidden=true;
+    mode=null;$('edit').hidden=$('parts').hidden=true;
     $('view').style.display='block';$('back').hidden=false;resize();
     $('msg').textContent=`${size>8000?'範囲が広いため地形は粗く表示されます。':''}標高 ${a}〜${b}m(高低差 ${b-a}m)。上が北。ドラッグ/指1本で回転、ホイール/2本指で拡大縮小。`;
   }catch(e){console.error(e);$('msg').textContent='地形を表示できませんでした。この画面の写真を送ってください。詳細: '+(e&&e.message||e&&e.type||e);}
   $('go').disabled=false;
 };
-$('back').onclick=()=>{$('view').style.display='none';$('back').hidden=true;$('edit').hidden=false;map.invalidateSize();$('msg').textContent='地図を動かして場所を選んでください。';};
+$('back').onclick=()=>{$('view').style.display='none';$('back').hidden=true;$('edit').hidden=$('parts').hidden=false;map.invalidateSize();$('msg').textContent='地図を動かして場所を選んでください。';};
 </script></body></html>
