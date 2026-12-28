@@ -23,7 +23,7 @@ input{font-size:16px;width:4.5em;padding:6px}
 <span id="edit"><button id="draw">壁を描く</button> <button id="close">閉じて完成</button> <button id="undo">1点戻す</button> <button id="del">壁を消す</button></span>
 <label>高さ <input id="wh" type="number" value="10" min="1" step="1">m</label>
 <label>厚さ <input id="wt" type="number" value="2.5" min="0.5" step="0.5">m</label>
-<span id="parts"><button id="gate">門を置く</button> <button id="keep">主塔を置く</button> <button id="hall">居館を置く</button></span>
+<span id="parts"><button id="gate">門を置く</button> <button id="keep">主塔を置く</button> <button id="hall">居館を置く</button> <button id="erase">置いた物を消す</button></span>
 <label>櫓の間隔 <input id="ti" type="number" value="50" min="15" step="5">m</label>
 <label><input id="moat" type="checkbox" style="width:auto">堀</label>
 <div id="msg">地図を動かして、四角の中に見たい場所を入れてください。</div>
@@ -66,7 +66,7 @@ function redraw(){
   const mark=(p,type,list,item)=>{
     const d=L.circleMarker(p,{radius:9,color:'#fff',weight:2,fillColor:{gate:'#1f5fbf',keep:'#b3261e',hall:'#6a2c91'}[type],fillOpacity:1,bubblingMouseEvents:false}).addTo(map);
     d.bindTooltip(NAMES[type],{permanent:true,direction:'top'});
-    d.on('click',()=>{list.splice(list.indexOf(item),1);redraw();say(NAMES[type]+'を消しました。');});marks.push(d);
+    d.on('click',()=>{if(mode!=='erase')return say('消すには先に「置いた物を消す」を押してください。');list.splice(list.indexOf(item),1);redraw();say(NAMES[type]+'を消しました。続けて消せます。');});marks.push(d);
   };
   walls.forEach(w=>w.gates.forEach(g=>mark(g,'gate',w.gates,g)));
   builds.forEach(b=>mark(b.p,b.type,builds,b));
@@ -87,17 +87,21 @@ $('del').onclick=()=>{walls.splice(walls.indexOf(sel),1);sel.line.remove();if(cu
 $('moat').onchange=()=>{if(sel){sel.moat=$('moat').checked;say(sel.closed?'堀の設定を変えました。':'堀は閉じた壁にだけ表示します。');}};
 $('wh').onchange=$('wt').onchange=()=>{if(sel){sel.h=num('wh',10);sel.t=num('wt',2.5);drawWalls();}};
 for(const k in NAMES)$(k).onclick=()=>{finish();mode=k;redraw();say(k==='gate'?'城壁の線をタップすると門を置きます。印をタップすると消えます。':'置きたい場所をタップします。印をタップすると消えます。');};
-function placeGate(e){
+$('erase').onclick=()=>{finish();mode=mode==='erase'?null:'erase';redraw();say(mode?'消したい印をタップします。終わるにはもう一度「置いた物を消す」を押します。':'消すのを終わりました。');};
+function nearWall(e){
   let best=null,bd=25;
   for(const w of walls)for(let i=0;i<(w.closed?w.pts.length:w.pts.length-1);i++){
     const a=map.latLngToLayerPoint(w.pts[i]),b=map.latLngToLayerPoint(w.pts[(i+1)%w.pts.length]);
     const q=L.LineUtil.closestPointOnSegment(e.layerPoint,a,b),d=q.distanceTo(e.layerPoint);
     if(d<bd){bd=d;best={w,q};}
   }
-  if(!best)return say('城壁の線の上をタップしてください。');
-  best.w.gates.push(map.layerPointToLatLng(best.q).wrap());mode=null;redraw();say('門を置きました。');
+  return best&&{w:best.w,p:map.layerPointToLatLng(best.q).wrap()};
 }
-map.on('click',e=>{if(mode==='gate')placeGate(e);else if(mode){builds.push({type:mode,p:e.latlng.wrap()});say(NAMES[mode]+'を置きました。');mode=null;redraw();}else if(cur){cur.pts.push(e.latlng.wrap());redraw();}});
+function placeGate(e){
+  const n=nearWall(e);if(!n)return say('城壁の線の上をタップしてください。');
+  n.w.gates.push(n.p);mode=null;redraw();say('門を置きました。');
+}
+map.on('click',e=>{if(mode==='gate')placeGate(e);else if(mode==='erase')return;else if(mode){const n=mode==='keep'&&nearWall(e);builds.push({type:mode,p:n?n.p:e.latlng.wrap(),snap:!!n});say(NAMES[mode]+(n?'を城壁に合わせて置きました。':'を置きました。'));mode=null;redraw();}else if(cur){cur.pts.push(e.latlng.wrap());redraw();}});
 function drawBox(){const a=area(),b=a.c.toBounds(a.size);
   if(box)box.setBounds(b);else box=L.rectangle(b,{color:'#b3261e',fill:false,interactive:false}).addTo(map);}
 map.on('move',drawBox);$('size').onchange=drawBox;redraw();
@@ -162,6 +166,13 @@ function drawWalls(){
   const add=(geo,m,x,y,z,ry)=>{const k=new THREE.Mesh(geo,m);k.position.set(x,y,z);k.rotation.y=ry||0;wallGroup.add(k);return k;};
   const mesh3=(v,m)=>{const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(v,3));g.computeVertexNormals();wallGroup.add(new THREE.Mesh(g,m));};
   const interval=Math.max(15,num('ti',50));
+  const snaps=new Map();
+  for(const b of builds){if(!b.snap)continue;const p=local(b.p);
+    for(const w of walls){const P=w.pts.map(local),n=P.length;
+      let A=0;P.forEach((a,i)=>{const q=P[(i+1)%n];A+=a.x*q.y-q.x*a.y;});
+      for(let i=0;i<(w.closed?n:n-1);i++){const d=P[(i+1)%n].clone().sub(P[i]),t=Math.max(0,Math.min(1,p.clone().sub(P[i]).dot(d)/d.lengthSq()));
+        if(P[i].clone().addScaledVector(d,t).distanceTo(p)<1)snaps.set(b,-Math.atan2(d.y,d.x)+(A>0?0:Math.PI));}}}
+  const nearKeep=p=>[...snaps.keys()].some(b=>local(b.p).distanceTo(p)<14);
   for(const w of walls){
     const P=w.pts.map(local)
       .filter((p,i,a)=>!i||p.distanceTo(a[i-1])>0.1);
@@ -214,7 +225,7 @@ function drawWalls(){
     ins.frustumCulled=false;wallGroup.add(ins);
     // 櫓(門のそばは省く)
     for(const p of spots){
-      if(nearGate(p,tr+6))continue;
+      if(nearGate(p,tr+6)||nearKeep(p))continue;
       const g=ground(p.x,p.y),H=w.h+5;
       add(new THREE.CylinderGeometry(tr,tr*1.1,H,10),stone,p.x,g+H/2-1.5,p.y);
       add(new THREE.ConeGeometry(tr*1.25,tr*1.3,10),roof,p.x,g+H-1.5+tr*0.65,p.y);
@@ -243,22 +254,24 @@ function drawWalls(){
         strip({p:g.p.clone().addScaledVector(g.dir,-2.5),u},{p:g.p.clone().addScaledVector(g.dir,2.5),u},w.t/2,start+wide+5,1,wood);}
     }
   }
-  // 主塔と居館(北向き固定)
+  // 主塔と居館(城壁上の主塔は壁の向き、他は北向き)
   for(const b of builds){
     const p=local(b.p),x=p.x,z=p.y,keep=b.type==='keep',W=keep?16:26,D=keep?16:12,H=keep?28:9;
-    const gs=[];for(const i of[-0.5,0,0.5])for(const j of[-0.5,0,0.5])gs.push(ground(x+i*W,z+j*D));
+    const ry=snaps.get(b)||0,cs=Math.cos(ry),sn=Math.sin(ry),g=new THREE.Group();g.position.set(x,0,z);g.rotation.y=ry;wallGroup.add(g);
+    const put=(geo,m,px,py,pz,r)=>{const k=add(geo,m,px,py,pz,r);g.add(k);};
+    const gs=[];for(const i of[-0.5,0,0.5])for(const j of[-0.5,0,0.5])gs.push(ground(x+i*W*cs+j*D*sn,z-i*W*sn+j*D*cs));
     const lo=Math.min(...gs)-1,hi=Math.max(...gs),T=hi+H;
-    add(new THREE.BoxGeometry(W,T-lo,D),stone,x,(T+lo)/2,z);
-    add(new THREE.BoxGeometry(2.5,3.5,0.4),dark,x,hi+1.75,z+D/2);
-    for(let y=hi+6;y<T-2;y+=6)for(const i of[-0.25,0.25])add(new THREE.BoxGeometry(1,1.8,D+0.3),dark,x+i*W,y,z);
+    put(new THREE.BoxGeometry(W,T-lo,D),stone,0,(T+lo)/2,0);
+    put(new THREE.BoxGeometry(2.5,3.5,0.4),dark,0,hi+1.75,D/2);
+    for(let y=hi+6;y<T-2;y+=6)for(const i of[-0.25,0.25])put(new THREE.BoxGeometry(1,1.8,D+0.3),dark,i*W,y,0);
     if(keep){
-      add(new THREE.ConeGeometry(9,7,4),roof,x,T+3.5,z,Math.PI/4);
+      put(new THREE.ConeGeometry(9,7,4),roof,0,T+3.5,0,Math.PI/4);
       for(const i of[-1,1])for(const j of[-1,1]){
-        add(new THREE.CylinderGeometry(2.6,2.6,T-lo+5,10),stone,x+i*W/2,(T+5+lo)/2,z+j*D/2);
-        add(new THREE.ConeGeometry(3.3,5,10),roof,x+i*W/2,T+7.5,z+j*D/2);}
+        put(new THREE.CylinderGeometry(2.6,2.6,T-lo+5,10),stone,i*W/2,(T+5+lo)/2,j*D/2);
+        put(new THREE.ConeGeometry(3.3,5,10),roof,i*W/2,T+7.5,j*D/2);}
     }else{
       const r=new THREE.CylinderGeometry(1,1,W+1,3);r.rotateZ(Math.PI/2);r.rotateX(-Math.PI/2);r.translate(0,0.5,0);r.scale(1,4,(D+1)/1.732);
-      add(r,roof,x,T,z);
+      put(r,roof,0,T,0);
     }
   }
 }
